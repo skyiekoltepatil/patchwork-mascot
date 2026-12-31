@@ -1,0 +1,1320 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>PIP — Living 3D Patchwork Mascot</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #EDE6DA;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      touch-action: none; user-select: none; -webkit-user-select: none;
+    }
+    canvas#scene {
+      display: block; width: 100vw; height: 100vh; cursor: pointer;
+    }
+    .moods {
+      position: fixed; left: 50%; bottom: max(18px, env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      display: flex; gap: 4px; padding: 4px;
+      background: rgba(246, 240, 229, 0.72);
+      border: 1px solid rgba(118, 88, 68, 0.16);
+      border-radius: 999px;
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    }
+    .moods button {
+      border: 0; background: transparent; color: #6B5344;
+      font: 500 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      letter-spacing: 0.02em; padding: 8px 13px; border-radius: 999px;
+      cursor: pointer; transition: background 0.18s ease, color 0.18s ease;
+    }
+    .moods button:hover { background: rgba(184, 83, 62, 0.10); color: #4A3327; }
+    .moods button[aria-pressed="true"] {
+      background: #B8533E; color: #F7F1E6;
+    }
+    .moods button:focus-visible { outline: 2px solid #6E8A72; outline-offset: 2px; }
+    @media (max-width: 440px) {
+      .moods button { padding: 7px 10px; font-size: 11px; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene" aria-label="Interactive 3D patchwork plush mascot named PIP"></canvas>
+  <nav class="moods" id="moodBar" aria-label="Mascot mood">
+    <button type="button" data-mood="sleepy" aria-pressed="false">Sleepy</button>
+    <button type="button" data-mood="cheeky" aria-pressed="true">Cheeky</button>
+    <button type="button" data-mood="grumpy" aria-pressed="false">Grumpy</button>
+    <button type="button" data-mood="shy" aria-pressed="false">Shy</button>
+    <button type="button" data-mood="hyper" aria-pressed="false">Hyper</button>
+  </nav>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script>
+  (function () {
+    "use strict";
+
+    // ── Palette (heirloom terracotta quilt + sage + ochre + unbleached cream) ──
+    const PAL = {
+      main: "#B8533E",    // terracotta (~1/3 of patches, eyelids)
+      sage: "#6E8A72",    // muted eucalyptus sage
+      ochre: "#CFA046",   // vintage mustard ochre
+      cream: "#E4D9C2",   // unbleached cotton (never burns out)
+      thread: "#EFE6D4",  // warm linen stitching
+      root: "#8D735B",    // fluff root
+      tip: "#EFE6D3",     // fluff tip
+      nose: "#36231D",    // espresso glossy button nose
+      tooth: "#ECE2CC",   // soft felt tooth
+      seam: "rgba(44, 26, 18, 0.44)"
+    };
+    const lin = (hex) => new THREE.Color(hex).convertSRGBToLinear();
+
+    // ── Constants ──
+    const SQRT1_2 = Math.SQRT1_2;
+    const S = 0.45;           // diamond seam spacing
+    const STEP = 0.022;       // surface-nets grid step
+    const PUFF_MAX = 0.1;     // cushion height
+    const MAX_YAW = 22 * Math.PI / 180;
+    const REDUCED = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    // ── Mood presets (all 5) ──
+    const MOODS = {
+      sleepy: { upper: -0.26, lower: 0.90, tilt:  0.04, bodyK: 14, bodyC: 6.5, eyeK: 42, eyeC: 10, jumpV: 2.0, breathSpd: 1.05, breathAmp: 0.032, blinkMin: 2.0, blinkMax: 3.6, dbl: 0.18, headPitch: -0.08, sway: 0.5 },
+      cheeky: { upper: -0.98, lower: 0.76, tilt: -0.08, bodyK: 30, bodyC: 7.4, eyeK: 95, eyeC: 14, jumpV: 3.5, breathSpd: 1.55, breathAmp: 0.024, blinkMin: 2.4, blinkMax: 4.8, dbl: 0.28, headPitch:  0.03, sway: 1.0 },
+      grumpy: { upper: -0.44, lower: 0.58, tilt:  0.30, bodyK: 26, bodyC: 8.6, eyeK: 75, eyeC: 13, jumpV: 2.4, breathSpd: 1.25, breathAmp: 0.028, blinkMin: 3.2, blinkMax: 5.0, dbl: 0.10, headPitch: -0.06, sway: 0.6 },
+      shy:    { upper: -0.78, lower: 0.64, tilt: -0.18, bodyK: 18, bodyC: 7.2, eyeK: 68, eyeC: 13, jumpV: 2.7, breathSpd: 1.40, breathAmp: 0.022, blinkMin: 2.2, blinkMax: 4.2, dbl: 0.34, headPitch: -0.11, sway: 0.7 },
+      hyper:  { upper: -1.16, lower: 0.98, tilt: -0.02, bodyK: 52, bodyC: 7.2, eyeK: 145, eyeC: 16, jumpV: 4.6, breathSpd: 2.35, breathAmp: 0.030, blinkMin: 2.0, blinkMax: 3.2, dbl: 0.45, headPitch:  0.05, sway: 1.35 }
+    };
+    let moodName = "cheeky";
+    let mood = MOODS[moodName];
+
+    // ── SDF Primitives & Plump Moth-Puff Body ──
+    function smin(a, b, k) {
+      const h = Math.max(k - Math.abs(a - b), 0) / k;
+      return Math.min(a, b) - h * h * k * 0.25;
+    }
+    function smax(a, b, k) { return -smin(-a, -b, k); }
+    function sdEll(x, y, z, cx, cy, cz, rx, ry, rz) {
+      const dx = (x - cx) / rx, dy = (y - cy) / ry, dz = (z - cz) / rz;
+      const k0 = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (k0 < 1e-6) return -Math.min(rx, ry, rz);
+      const kx = dx / rx, ky = dy / ry, kz = dz / rz;
+      const k1 = Math.sqrt(kx * kx + ky * ky + kz * kz);
+      return k0 * (k0 - 1.0) / k1;
+    }
+    function sdCap(x, y, z, ax, ay, az, bx, by, bz, r) {
+      const pax = x - ax, pay = y - ay, paz = z - az;
+      const bax = bx - ax, bay = by - ay, baz = bz - az;
+      const h = Math.max(0, Math.min(1, (pax * bax + pay * bay + paz * baz) / (bax * bax + bay * bay + baz * baz)));
+      const dx = pax - bax * h, dy = pay - bay * h, dz = paz - baz * h;
+      return Math.sqrt(dx * dx + dy * dy + dz * dz) - r;
+    }
+
+    // Plump daruma-moth plush: pear belly, rounded head, big tilted ear-plumes, stubby feet & arms, tail nub
+    function body(x, y, z) {
+      // Main plump belly + upper head
+      let d = sdEll(x, y, z, 0, -0.35, -0.02, 0.88, 0.78, 0.60);
+      d = smin(d, sdEll(x, y, z, 0, 0.22, -0.01, 0.72, 0.63, 0.54), 0.22);
+      // Soft front cheek cushion
+      d = smin(d, sdEll(x, y, z, 0, 0.14, 0.16, 0.60, 0.42, 0.40), 0.20);
+      // Giant chunky moth-ear plumes (slightly tucked/rounded so diamonds wrap smoothly without corner slivers)
+      const earL = sdCap(x, y, z, -0.36, 0.58, -0.04, -0.76, 0.94, -0.05, 0.275);
+      const earR = sdCap(x, y, z,  0.36, 0.56, -0.04,  0.80, 0.85, -0.02, 0.275);
+      d = smin(d, earL, 0.18);
+      d = smin(d, earR, 0.18);
+      // Stubby tucked arms (shorter chunky plush flippers so seams don't pinch tiny tips)
+      d = smin(d, sdCap(x, y, z, -0.68, -0.22, 0.05, -0.90, -0.40, 0.12, 0.215), 0.22);
+      d = smin(d, sdCap(x, y, z,  0.68, -0.22, 0.05,  0.90, -0.40, 0.12, 0.215), 0.22);
+      // Short stubby feet
+      d = smin(d, sdEll(x, y, z, -0.42, -0.98, 0.14, 0.30, 0.22, 0.34), 0.16);
+      d = smin(d, sdEll(x, y, z,  0.42, -0.98, 0.14, 0.30, 0.22, 0.34), 0.16);
+      // Tiny plump back tail nub
+      d = smin(d, sdEll(x, y, z, 0, -0.76, -0.48, 0.24, 0.20, 0.19), 0.18);
+      // Smoothly flatten the bottom so it stands squarely on the floor
+      return smax(d, -(y + 1.14), 0.06);
+    }
+
+    const gOut = [0, 0, 1];
+    function bodyGrad(x, y, z, out) {
+      const e = 0.004;
+      const gx = body(x + e, y, z) - body(x - e, y, z);
+      const gy = body(x, y + e, z) - body(x, y - e, z);
+      const gz = body(x, y, z + e) - body(x, y, z - e);
+      const l = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
+      out[0] = gx / l; out[1] = gy / l; out[2] = gz / l;
+      return l / (2 * e);
+    }
+
+    function puffAmount(x, y, ny) {
+      const a = (x + y) * SQRT1_2, b = (x - y) * SQRT1_2;
+      const p = PUFF_MAX * (1 - Math.exp(-5 * Math.abs(Math.sin(Math.PI * a / S) * Math.sin(Math.PI * b / S))));
+      // Keep bottom floor cushion gentle so the plush stands flat
+      if (ny === undefined || ny >= -0.52) return p * 0.88;
+      const t = Math.max(0, Math.min(1, (ny + 0.90) / 0.38));
+      const s = t * t * (3 - 2 * t);
+      return p * 0.88 * (0.22 + 0.78 * s);
+    }
+
+    // Ray-march body() along z (from front or back) or x (for side tag)
+    function marchZ(x, y, fromFront) {
+      const z0 = fromFront ? 1.05 : -0.95, dir = fromFront ? -1 : 1, dz = 0.025;
+      let prev = body(x, y, z0), z = z0;
+      for (let i = 0; i < 64; i++) {
+        z += dir * dz;
+        const val = body(x, y, z);
+        if (val <= 0 && prev > 0) {
+          let lo = z - dir * dz, hi = z;
+          for (let k = 0; k < 8; k++) {
+            const m = (lo + hi) * 0.5;
+            if (body(x, y, m) <= 0) hi = m; else lo = m;
+          }
+          return (lo + hi) * 0.5;
+        }
+        prev = val;
+      }
+      return null;
+    }
+    function marchX(y, z, fromRight) {
+      const x0 = fromRight ? 1.45 : -1.45, dir = fromRight ? -1 : 1, dx = 0.02;
+      let prev = body(x0, y, z), x = x0;
+      for (let i = 0; i < 60; i++) {
+        x += dir * dx;
+        const val = body(x, y, z);
+        if (val <= 0 && prev > 0) {
+          let lo = x - dir * dx, hi = x;
+          for (let k = 0; k < 8; k++) {
+            const m = (lo + hi) * 0.5;
+            if (body(m, y, z) <= 0) hi = m; else lo = m;
+          }
+          return (lo + hi) * 0.5;
+        }
+        prev = val;
+      }
+      return null;
+    }
+
+    function paddedPoint(x, y, z) {
+      bodyGrad(x, y, z, gOut);
+      const pf = puffAmount(x, y, gOut[1]);
+      return {
+        x: x + gOut[0] * pf, y: y + gOut[1] * pf, z: z + gOut[2] * pf,
+        nx: gOut[0], ny: gOut[1], nz: gOut[2], puff: pf
+      };
+    }
+
+    // ── Build Closed Surface-Nets Mesh with Seam Snapping, Puff & Fold AO ──
+    function buildBodyGeometry() {
+      const minX = -1.38, maxX = 1.38, minY = -1.26, maxY = 1.42, minZ = -0.82, maxZ = 0.82;
+      const nx = Math.ceil((maxX - minX) / STEP) + 1;
+      const ny = Math.ceil((maxY - minY) / STEP) + 1;
+      const nz = Math.ceil((maxZ - minZ) / STEP) + 1;
+      const nxy = nx * ny;
+      const field = new Float32Array(nx * ny * nz);
+      for (let iz = 0; iz < nz; iz++) {
+        const z = minZ + iz * STEP, offZ = iz * nxy;
+        for (let iy = 0; iy < ny; iy++) {
+          const y = minY + iy * STEP, offY = offZ + iy * nx;
+          for (let ix = 0; ix < nx; ix++) {
+            field[offY + ix] = body(minX + ix * STEP, y, z);
+          }
+        }
+      }
+
+      const cellVert = new Int32Array(nx * ny * nz);
+      cellVert.fill(-1);
+      const verts = [];
+      const cornerOff = [
+        [0,0,0],[1,0,0],[0,1,0],[1,1,0],
+        [0,0,1],[1,0,1],[0,1,1],[1,1,1]
+      ];
+      const edges = [
+        [0,1],[2,3],[4,5],[6,7],
+        [0,2],[1,3],[4,6],[5,7],
+        [0,4],[1,5],[2,6],[3,7]
+      ];
+      const cVal = new Float32Array(8);
+
+      for (let iz = 0; iz < nz - 1; iz++) {
+        for (let iy = 0; iy < ny - 1; iy++) {
+          for (let ix = 0; ix < nx - 1; ix++) {
+            let mask = 0;
+            for (let c = 0; c < 8; c++) {
+              const o = cornerOff[c];
+              const v = field[(iz + o[2]) * nxy + (iy + o[1]) * nx + (ix + o[0])];
+              cVal[c] = v;
+              if (v < 0) mask |= (1 << c);
+            }
+            if (mask === 0 || mask === 255) continue;
+            let sx = 0, sy = 0, sz = 0, cnt = 0;
+            for (let e = 0; e < 12; e++) {
+              const e0 = edges[e][0], e1 = edges[e][1];
+              const v0 = cVal[e0], v1 = cVal[e1];
+              if ((v0 < 0) === (v1 < 0)) continue;
+              const t = v0 / (v0 - v1);
+              const o0 = cornerOff[e0], o1 = cornerOff[e1];
+              sx += o0[0] + t * (o1[0] - o0[0]);
+              sy += o0[1] + t * (o1[1] - o0[1]);
+              sz += o0[2] + t * (o1[2] - o0[2]);
+              cnt++;
+            }
+            const px = minX + (ix + sx / cnt) * STEP;
+            const py = minY + (iy + sy / cnt) * STEP;
+            const pz = minZ + (iz + sz / cnt) * STEP;
+            cellVert[iz * nxy + iy * nx + ix] = verts.length / 3;
+            verts.push(px, py, pz);
+          }
+        }
+      }
+
+      const vCount = verts.length / 3;
+      const pos = new Float32Array(verts);
+      const snapTol = STEP * 0.55;
+      const onSeamA = new Uint8Array(vCount);
+      const onSeamB = new Uint8Array(vCount);
+      const seamIA = new Int16Array(vCount);
+      const seamIB = new Int16Array(vCount);
+
+      // Snap vertices close to diamond seams exactly onto them, then pull strictly onto body()=0
+      for (let i = 0; i < vCount; i++) {
+        let x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+        // Pull onto SDF along gradient first (2 iterations)
+        for (let k = 0; k < 2; k++) {
+          const f = body(x, y, z);
+          const gm = bodyGrad(x, y, z, gOut);
+          const inv = gm > 1e-4 ? f / gm : 0;
+          x -= gOut[0] * inv; y -= gOut[1] * inv; z -= gOut[2] * inv;
+        }
+        let a = (x + y) * SQRT1_2, b = (x - y) * SQRT1_2;
+        const ka = Math.round(a / S), kb = Math.round(b / S);
+        const da = Math.abs(a - ka * S), db = Math.abs(b - kb * S);
+        let sa = false, sb = false;
+        if (da < snapTol) { a = ka * S; sa = true; }
+        if (db < snapTol) { b = kb * S; sb = true; }
+        if (sa || sb) {
+          const nxPos = (a + b) * SQRT1_2, nyPos = (a - b) * SQRT1_2;
+          // Project along z to stay glued on the seam line when facing front/back
+          bodyGrad(nxPos, nyPos, z, gOut);
+          if (Math.abs(gOut[2]) > 0.25) {
+            let nzPos = z;
+            for (let k = 0; k < 3; k++) {
+              const f = body(nxPos, nyPos, nzPos);
+              const e = 0.004;
+              const gz = (body(nxPos, nyPos, nzPos + e) - body(nxPos, nyPos, nzPos - e)) / (2 * e);
+              if (Math.abs(gz) < 0.15) break;
+              nzPos -= Math.max(-0.04, Math.min(0.04, f / gz));
+            }
+            if (Math.abs(body(nxPos, nyPos, nzPos)) < STEP) {
+              x = nxPos; y = nyPos; z = nzPos;
+              if (sa) { onSeamA[i] = 1; seamIA[i] = ka; }
+              if (sb) { onSeamB[i] = 1; seamIB[i] = kb; }
+            }
+          }
+        }
+        // Final clamp onto surface for unsnapped vertices
+        if (!onSeamA[i] && !onSeamB[i]) {
+          const f = body(x, y, z);
+          const gm = bodyGrad(x, y, z, gOut);
+          if (gm > 1e-4) {
+            x -= gOut[0] * (f / gm); y -= gOut[1] * (f / gm); z -= gOut[2] * (f / gm);
+          }
+        }
+        pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z;
+      }
+
+      // Emit quads with seam-aligned diagonal splitting and exact outward winding check
+      const indices = [];
+      function emitTri(i0, i1, i2) {
+        const x0 = pos[i0 * 3], y0 = pos[i0 * 3 + 1], z0 = pos[i0 * 3 + 2];
+        const x1 = pos[i1 * 3], y1 = pos[i1 * 3 + 1], z1 = pos[i1 * 3 + 2];
+        const x2 = pos[i2 * 3], y2 = pos[i2 * 3 + 1], z2 = pos[i2 * 3 + 2];
+        const e1x = x1 - x0, e1y = y1 - y0, e1z = z1 - z0;
+        const e2x = x2 - x0, e2y = y2 - y0, e2z = z2 - z0;
+        const fx = e1y * e2z - e1z * e2y;
+        const fy = e1z * e2x - e1x * e2z;
+        const fz = e1x * e2y - e1y * e2x;
+        bodyGrad((x0 + x1 + x2) / 3, (y0 + y1 + y2) / 3, (z0 + z1 + z2) / 3, gOut);
+        if (fx * gOut[0] + fy * gOut[1] + fz * gOut[2] >= 0) {
+          indices.push(i0, i1, i2);
+        } else {
+          indices.push(i0, i2, i1);
+        }
+      }
+      function shareSeam(u, v) {
+        return (onSeamA[u] && onSeamA[v] && seamIA[u] === seamIA[v]) ||
+               (onSeamB[u] && onSeamB[v] && seamIB[u] === seamIB[v]);
+      }
+      function emitQuad(a, b, c, d) {
+        if (a < 0 || b < 0 || c < 0 || d < 0) return;
+        if (shareSeam(b, d) && !shareSeam(a, c)) {
+          emitTri(b, c, d); emitTri(b, d, a);
+        } else {
+          emitTri(a, b, c); emitTri(a, c, d);
+        }
+      }
+
+      for (let iz = 1; iz < nz - 1; iz++) {
+        for (let iy = 1; iy < ny - 1; iy++) {
+          for (let ix = 1; ix < nx - 1; ix++) {
+            const base = iz * nxy + iy * nx + ix;
+            const s0 = field[base] < 0;
+            // X-edge
+            if (ix < nx - 1 && s0 !== (field[base + 1] < 0)) {
+              emitQuad(
+                cellVert[(iz - 1) * nxy + (iy - 1) * nx + ix],
+                cellVert[(iz - 1) * nxy + iy * nx + ix],
+                cellVert[iz * nxy + iy * nx + ix],
+                cellVert[iz * nxy + (iy - 1) * nx + ix]
+              );
+            }
+            // Y-edge
+            if (iy < ny - 1 && s0 !== (field[base + nx] < 0)) {
+              emitQuad(
+                cellVert[(iz - 1) * nxy + iy * nx + (ix - 1)],
+                cellVert[iz * nxy + iy * nx + (ix - 1)],
+                cellVert[iz * nxy + iy * nx + ix],
+                cellVert[(iz - 1) * nxy + iy * nx + ix]
+              );
+            }
+            // Z-edge
+            if (iz < nz - 1 && s0 !== (field[base + nxy] < 0)) {
+              emitQuad(
+                cellVert[iz * nxy + (iy - 1) * nx + (ix - 1)],
+                cellVert[iz * nxy + (iy - 1) * nx + ix],
+                cellVert[iz * nxy + iy * nx + ix],
+                cellVert[iz * nxy + iy * nx + (ix - 1)]
+              );
+            }
+          }
+        }
+      }
+
+      // Build un-puffed UVs from front projection before padding
+      const uv = new Float32Array(vCount * 2);
+      for (let i = 0; i < vCount; i++) {
+        uv[i * 2] = (pos[i * 3] + 1.7) / 3.4;
+        uv[i * 2 + 1] = (pos[i * 3 + 1] + 1.7) / 3.4;
+      }
+
+      // Save un-puffed positions and compute smooth vertex normals + fold AO
+      const unpuff = new Float32Array(pos);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+      geo.setIndex(indices);
+      geo.computeVertexNormals();
+      const norm = geo.attributes.normal.array;
+
+      const colors = new Float32Array(vCount * 3);
+      for (let i = 0; i < vCount; i++) {
+        const ux = unpuff[i * 3], uy = unpuff[i * 3 + 1], uz = unpuff[i * 3 + 2];
+        const unx = norm[i * 3], uny = norm[i * 3 + 1], unz = norm[i * 3 + 2];
+        const pf = puffAmount(ux, uy, uny);
+        pos[i * 3] = ux + unx * pf;
+        pos[i * 3 + 1] = uy + uny * pf;
+        pos[i * 3 + 2] = uz + unz * pf;
+
+        // Soft shadow in folds comparing body(p + n * 0.2) with 0.2 + gentle seam furrow
+        const sampleD = body(ux + unx * 0.2, uy + uny * 0.2, uz + unz * 0.2);
+        const foldAO = 0.50 + 0.50 * Math.max(0, Math.min(1, sampleD / 0.2));
+        const seamAO = 0.80 + 0.20 * Math.min(1, pf / 0.045);
+        const ao = foldAO * seamAO;
+        colors[i * 3] = ao;
+        colors[i * 3 + 1] = ao * 0.99;
+        colors[i * 3 + 2] = ao * 0.975;
+      }
+      geo.attributes.position.needsUpdate = true;
+      geo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      geo.computeVertexNormals();
+      geo.computeBoundingBox();
+      return geo;
+    }
+
+    // ── Seeded PRNG ──
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a = (a + 0x6D2B79F5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    // ── 2048x2048 Color + Height/Bump Canvases (8 cloths, 4 colors, no adjacent same cloth) ──
+    function buildClothTextures() {
+      const SIZE = 2048;
+      const colorC = document.createElement("canvas");
+      colorC.width = colorC.height = SIZE;
+      const cCtx = colorC.getContext("2d");
+
+      const bumpC = document.createElement("canvas");
+      bumpC.width = bumpC.height = SIZE;
+      const bCtx = bumpC.getContext("2d");
+
+      const rng = mulberry32(4217);
+      const CLOTHS = ["plain", "flowers", "polka", "grid", "stripes", "corduroy", "crosses", "gingham"];
+      const COLORS = [
+        { name: "main",  base: PAL.main,  ink: "#E8D9C0", alt: "#913A2A" },
+        { name: "sage",  base: PAL.sage,  ink: "#E9DFC9", alt: "#4E6651" },
+        { name: "ochre", base: PAL.ochre, ink: "#F1E6CE", alt: "#9B7126" },
+        { name: "cream", base: PAL.cream, ink: "#B8533E", alt: "#6E8A72" }
+      ];
+
+      // Subtle seamless weave tile (~10px threads, ~1/10 of black-white range around 128)
+      const wTile = document.createElement("canvas");
+      wTile.width = wTile.height = 40;
+      const wCtx = wTile.getContext("2d");
+      wCtx.fillStyle = "#808080";
+      wCtx.fillRect(0, 0, 40, 40);
+      for (let ty = 0; ty < 40; ty += 10) {
+        for (let tx = 0; tx < 40; tx += 10) {
+          const over = ((tx / 10 + ty / 10) % 2) === 0;
+          wCtx.fillStyle = over ? "#8E8E8E" : "#737373";
+          wCtx.fillRect(tx + 1, ty + 1, 8, 8);
+          wCtx.fillStyle = over ? "#969696" : "#7A7A7A";
+          if (over) wCtx.fillRect(tx + 2, ty + 3, 6, 4);
+          else wCtx.fillRect(tx + 3, ty + 2, 4, 6);
+        }
+      }
+      bCtx.fillStyle = bCtx.createPattern(wTile, "repeat");
+      bCtx.fillRect(0, 0, SIZE, SIZE);
+
+      cCtx.fillStyle = PAL.cream;
+      cCtx.fillRect(0, 0, SIZE, SIZE);
+
+      const abToPx = (a, b) => {
+        const x = (a + b) * SQRT1_2, y = (a - b) * SQRT1_2;
+        return [((x + 1.7) / 3.4) * SIZE, (1 - (y + 1.7) / 3.4) * SIZE];
+      };
+
+      const MIN_I = -7, MAX_I = 6;
+      const assigned = new Map();
+      const key = (ia, ib) => ia + "," + ib;
+      let mainCount = 0, totalCount = 0;
+
+      for (let ia = MIN_I; ia <= MAX_I; ia++) {
+        for (let ib = MIN_I; ib <= MAX_I; ib++) {
+          const n1 = assigned.get(key(ia - 1, ib));
+          const n2 = assigned.get(key(ia, ib - 1));
+          const forbidCloth = new Set([n1 && n1.cloth, n2 && n2.cloth]);
+          const forbidCol = new Set([n1 && n1.col, n2 && n2.col]);
+          const cOpts = CLOTHS.filter((c) => !forbidCloth.has(c));
+          const cloth = cOpts[Math.floor(rng() * cOpts.length)];
+
+          // Bias terracotta to ~1/3 of patches while avoiding touching same color
+          const colOpts = COLORS.filter((c) => !forbidCol.has(c.name));
+          let chosen;
+          const mainAllowed = colOpts.find((c) => c.name === "main");
+          if (mainAllowed && mainCount / Math.max(1, totalCount) < 0.35 && rng() < 0.62) {
+            chosen = mainAllowed;
+          } else {
+            const others = colOpts.filter((c) => c.name !== "main");
+            chosen = (others.length && rng() < 0.85) ? others[Math.floor(rng() * others.length)] : colOpts[Math.floor(rng() * colOpts.length)];
+          }
+          if (chosen.name === "main") mainCount++;
+          totalCount++;
+          assigned.set(key(ia, ib), { cloth, col: chosen.name, pal: chosen, ang: Math.floor(rng() * 4) * (Math.PI / 2) + (rng() - 0.5) * 0.12 });
+        }
+      }
+
+      function traceDiamond(ctx, ia, ib) {
+        const p0 = abToPx(ia * S, ib * S);
+        const p1 = abToPx((ia + 1) * S, ib * S);
+        const p2 = abToPx((ia + 1) * S, (ib + 1) * S);
+        const p3 = abToPx(ia * S, (ib + 1) * S);
+        ctx.beginPath();
+        ctx.moveTo(p0[0], p0[1]); ctx.lineTo(p1[0], p1[1]);
+        ctx.lineTo(p2[0], p2[1]); ctx.lineTo(p3[0], p3[1]);
+        ctx.closePath();
+        return [p0, p1, p2, p3];
+      }
+
+      // Draw every clipped diamond patch
+      const dSize = (S / 3.4) * SIZE; // ~271 px edge
+      const R = dSize * 0.78;
+      for (let ia = MIN_I; ia <= MAX_I; ia++) {
+        for (let ib = MIN_I; ib <= MAX_I; ib++) {
+          const info = assigned.get(key(ia, ib));
+          const { cloth, pal, ang } = info;
+          const mid = abToPx((ia + 0.5) * S, (ib + 0.5) * S);
+
+          // ── Color Canvas ──
+          cCtx.save();
+          traceDiamond(cCtx, ia, ib);
+          cCtx.clip();
+          cCtx.translate(mid[0], mid[1]);
+          cCtx.rotate(ang);
+          cCtx.fillStyle = pal.base;
+          cCtx.fillRect(-R, -R, R * 2, R * 2);
+
+          if (cloth === "polka") {
+            cCtx.fillStyle = pal.ink;
+            for (let y = -R; y <= R; y += 34) {
+              const off = (Math.round(y / 34) % 2) ? 17 : 0;
+              for (let x = -R; x <= R; x += 34) {
+                cCtx.beginPath(); cCtx.arc(x + off, y, 6.5, 0, Math.PI * 2); cCtx.fill();
+              }
+            }
+          } else if (cloth === "stripes") {
+            cCtx.fillStyle = pal.ink;
+            for (let x = -R; x <= R; x += 26) cCtx.fillRect(x, -R, 9, R * 2);
+            cCtx.fillStyle = pal.alt;
+            cCtx.globalAlpha = 0.25;
+            for (let x = -R + 13; x <= R; x += 26) cCtx.fillRect(x, -R, 2.5, R * 2);
+            cCtx.globalAlpha = 1;
+          } else if (cloth === "grid") {
+            cCtx.strokeStyle = pal.ink;
+            cCtx.lineWidth = 2.6;
+            cCtx.globalAlpha = 0.82;
+            cCtx.beginPath();
+            for (let g = -R; g <= R; g += 26) {
+              cCtx.moveTo(g, -R); cCtx.lineTo(g, R);
+              cCtx.moveTo(-R, g); cCtx.lineTo(R, g);
+            }
+            cCtx.stroke();
+            cCtx.globalAlpha = 1;
+          } else if (cloth === "gingham") {
+            cCtx.fillStyle = pal.alt;
+            cCtx.globalAlpha = 0.34;
+            for (let x = -R; x <= R; x += 44) cCtx.fillRect(x, -R, 22, R * 2);
+            for (let y = -R; y <= R; y += 44) cCtx.fillRect(-R, y, R * 2, 22);
+            cCtx.globalAlpha = 1;
+          } else if (cloth === "corduroy") {
+            for (let x = -R; x <= R; x += 12) {
+              cCtx.fillStyle = "rgba(255,248,232,0.14)";
+              cCtx.fillRect(x, -R, 5, R * 2);
+              cCtx.fillStyle = "rgba(35,20,14,0.16)";
+              cCtx.fillRect(x + 6, -R, 4, R * 2);
+            }
+          } else if (cloth === "crosses") {
+            cCtx.strokeStyle = pal.ink;
+            cCtx.lineWidth = 3.2; cCtx.lineCap = "round";
+            cCtx.beginPath();
+            for (let y = -R; y <= R; y += 34) {
+              const off = (Math.round(y / 34) % 2) ? 17 : 0;
+              for (let x = -R; x <= R; x += 34) {
+                const cx = x + off;
+                cCtx.moveTo(cx - 5.5, y - 5.5); cCtx.lineTo(cx + 5.5, y + 5.5);
+                cCtx.moveTo(cx + 5.5, y - 5.5); cCtx.lineTo(cx - 5.5, y + 5.5);
+              }
+            }
+            cCtx.stroke();
+          } else if (cloth === "flowers") {
+            for (let y = -R; y <= R; y += 48) {
+              const off = (Math.round(y / 48) % 2) ? 24 : 0;
+              for (let x = -R; x <= R; x += 48) {
+                const fx = x + off, fy = y;
+                cCtx.fillStyle = pal.ink;
+                for (let p = 0; p < 5; p++) {
+                  const pa = (p * Math.PI * 2) / 5;
+                  cCtx.beginPath();
+                  cCtx.arc(fx + Math.cos(pa) * 7.2, fy + Math.sin(pa) * 7.2, 4.6, 0, Math.PI * 2);
+                  cCtx.fill();
+                }
+                cCtx.fillStyle = pal.name === "ochre" ? PAL.main : PAL.ochre;
+                cCtx.beginPath(); cCtx.arc(fx, fy, 4.0, 0, Math.PI * 2); cCtx.fill();
+              }
+            }
+          } else {
+            // Plain woven slub flecks
+            cCtx.fillStyle = pal.ink;
+            cCtx.globalAlpha = 0.09;
+            for (let s = 0; s < 42; s++) {
+              const rx = (rng() - 0.5) * R * 1.8, ry = (rng() - 0.5) * R * 1.8;
+              cCtx.fillRect(rx, ry, 10 + rng() * 14, 1.8);
+            }
+            cCtx.globalAlpha = 1;
+          }
+          // Subtle inner vignette near diamond seams
+          cCtx.restore();
+
+          // ── Bump Canvas (corduroy ribs + gather folds fading from seams) ──
+          bCtx.save();
+          const pts = traceDiamond(bCtx, ia, ib);
+          bCtx.clip();
+          if (cloth === "corduroy") {
+            bCtx.save();
+            bCtx.translate(mid[0], mid[1]);
+            bCtx.rotate(ang);
+            for (let x = -R; x <= R; x += 12) {
+              bCtx.fillStyle = "rgba(210,210,210,0.45)";
+              bCtx.fillRect(x, -R, 5, R * 2);
+              bCtx.fillStyle = "rgba(55,55,55,0.42)";
+              bCtx.fillRect(x + 6, -R, 4, R * 2);
+            }
+            bCtx.restore();
+          }
+          // Short puckered gather folds starting at each seam edge
+          for (let e = 0; e < 4; e++) {
+            const pA = pts[e], pB = pts[(e + 1) % 4];
+            const ex = pB[0] - pA[0], ey = pB[1] - pA[1];
+            const el = Math.hypot(ex, ey) || 1;
+            let inx = -ey / el, iny = ex / el;
+            const emx = (pA[0] + pB[0]) * 0.5, emy = (pA[1] + pB[1]) * 0.5;
+            if ((mid[0] - emx) * inx + (mid[1] - emy) * iny < 0) { inx = -inx; iny = -iny; }
+            for (let t = 0.08; t < 0.94; t += 0.11 + rng() * 0.07) {
+              const sx = pA[0] + ex * t, sy = pA[1] + ey * t;
+              const flen = 28 + rng() * 34;
+              const grad = bCtx.createLinearGradient(sx, sy, sx + inx * flen, sy + iny * flen);
+              const hi = rng() > 0.45;
+              grad.addColorStop(0, hi ? "rgba(220,220,220,0.34)" : "rgba(50,50,50,0.36)");
+              grad.addColorStop(1, "rgba(128,128,128,0)");
+              bCtx.strokeStyle = grad;
+              bCtx.lineWidth = 4 + rng() * 4;
+              bCtx.lineCap = "round";
+              bCtx.beginPath();
+              bCtx.moveTo(sx, sy);
+              bCtx.lineTo(sx + inx * flen + (rng() - 0.5) * 14, sy + iny * flen + (rng() - 0.5) * 14);
+              bCtx.stroke();
+            }
+          }
+          bCtx.restore();
+
+          // Soft darker seam line on both canvases
+          cCtx.save();
+          traceDiamond(cCtx, ia, ib);
+          cCtx.strokeStyle = "rgba(44, 26, 18, 0.22)";
+          cCtx.lineWidth = 10; cCtx.lineJoin = "round"; cCtx.stroke();
+          cCtx.strokeStyle = PAL.seam;
+          cCtx.lineWidth = 3.5; cCtx.stroke();
+          cCtx.restore();
+
+          bCtx.save();
+          traceDiamond(bCtx, ia, ib);
+          bCtx.strokeStyle = "rgba(28, 28, 28, 0.85)";
+          bCtx.lineWidth = 7; bCtx.lineJoin = "round"; bCtx.stroke();
+          bCtx.restore();
+        }
+      }
+
+      const colorTex = new THREE.CanvasTexture(colorC);
+      colorTex.encoding = THREE.sRGBEncoding;
+      colorTex.anisotropy = 4;
+      colorTex.needsUpdate = true;
+
+      const bumpTex = new THREE.CanvasTexture(bumpC);
+      bumpTex.anisotropy = 4;
+      bumpTex.needsUpdate = true;
+
+      return { colorTex, bumpTex };
+    }
+
+    // ── Real Linen Stitches beside Every Diamond Seam (InstancedMesh) ──
+    function buildStitches(eyePos) {
+      const geo = new THREE.SphereGeometry(0.008, 7, 5);
+      geo.scale(0.055 / 0.016, 1, 1); // 0.055 long x 0.016 thick
+      const mat = new THREE.MeshStandardMaterial({
+        color: lin(PAL.thread), roughness: 0.88, metalness: 0
+      });
+
+      const rng = mulberry32(8191);
+      const mats = [];
+      const dummy = new THREE.Object3D();
+      const tmpX = new THREE.Vector3(), tmpY = new THREE.Vector3(), tmpZ = new THREE.Vector3();
+      const rotM = new THREE.Matrix4();
+
+      function nearFace(x, y, z) {
+        if (z < 0) return false;
+        for (let i = 0; i < eyePos.length; i++) {
+          if (Math.hypot(x - eyePos[i].x, y - eyePos[i].y) < 0.25) return true;
+        }
+        if (Math.hypot(x, y - 0.08) < 0.145) return true;
+        return false;
+      }
+      function addSeamFamily(isA) {
+        for (let k = -5; k <= 5; k++) {
+          const c = k * S;
+          for (let t = -2.1; t <= 2.1; t += 0.105) {
+            const side = (Math.round(t / 0.105) & 1) ? 0.032 : -0.032;
+            const a = isA ? c + side : t + (rng() - 0.5) * 0.012;
+            const b = isA ? t + (rng() - 0.5) * 0.012 : c + side;
+            const x = (a + b) * SQRT1_2, y = (a - b) * SQRT1_2;
+            if (Math.abs(x) > 1.32 || y < -1.10 || y > 1.32) continue;
+
+            // Tangent direction along seam in XY
+            const dx = isA ? SQRT1_2 : SQRT1_2;
+            const dy = isA ? -SQRT1_2 : SQRT1_2;
+
+            const zF = marchZ(x, y, true);
+            if (zF !== null && !nearFace(x, y, zF)) {
+              const p = paddedPoint(x, y, zF);
+              if (p.nz > 0.20 && p.ny > -0.78) {
+                tmpZ.set(p.nx, p.ny, p.nz).normalize();
+                tmpX.set(dx, dy, 0);
+                tmpX.addScaledVector(tmpZ, -tmpX.dot(tmpZ));
+                if (tmpX.lengthSq() > 1e-4) {
+                  tmpX.normalize();
+                  tmpY.crossVectors(tmpZ, tmpX).normalize();
+                  rotM.makeBasis(tmpX, tmpY, tmpZ);
+                  dummy.position.set(p.x + p.nx * 0.001, p.y + p.ny * 0.001, p.z + p.nz * 0.001);
+                  dummy.quaternion.setFromRotationMatrix(rotM);
+                  dummy.scale.set(0.92 + rng() * 0.16, 1, 1);
+                  dummy.updateMatrix();
+                  mats.push(dummy.matrix.clone());
+                }
+              }
+            }
+          }
+        }
+      }
+      addSeamFamily(true);
+      addSeamFamily(false);
+
+      const mesh = new THREE.InstancedMesh(geo, mat, mats.length);
+      for (let i = 0; i < mats.length; i++) mesh.setMatrixAt(i, mats[i]);
+      mesh.instanceMatrix.needsUpdate = true;
+      return mesh;
+    }
+
+    // ── Fluffy Chest Ruff + Inner-Ear Tufts (~5,000 thin cones in InstancedMesh) ──
+    function buildFluff() {
+      const COUNT = 5000;
+      const geo = new THREE.ConeGeometry(0.020, 0.155, 5, 1);
+      geo.translate(0, 0.0775, 0); // root at y=0, tip at y=0.155
+      const pAttr = geo.attributes.position;
+      const vCol = new Float32Array(pAttr.count * 3);
+      const cRoot = lin(PAL.root), cTip = lin(PAL.tip);
+      for (let i = 0; i < pAttr.count; i++) {
+        const t = Math.max(0, Math.min(1, pAttr.getY(i) / 0.155));
+        const ease = t * 0.75 + t * t * 0.25;
+        vCol[i * 3] = cRoot.r + (cTip.r - cRoot.r) * ease;
+        vCol[i * 3 + 1] = cRoot.g + (cTip.g - cRoot.g) * ease;
+        vCol[i * 3 + 2] = cRoot.b + (cTip.b - cRoot.b) * ease;
+      }
+      geo.setAttribute("color", new THREE.BufferAttribute(vCol, 3));
+
+      const mat = new THREE.MeshStandardMaterial({
+        vertexColors: true, roughness: 0.92, metalness: 0
+      });
+      const mesh = new THREE.InstancedMesh(geo, mat, COUNT);
+      const rng = mulberry32(9907);
+      const dummy = new THREE.Object3D();
+      const up = new THREE.Vector3(0, 1, 0);
+      const dir = new THREE.Vector3();
+
+      let idx = 0, guard = 0;
+      function place(x, y, leanDown) {
+        const z = marchZ(x, y, true);
+        if (z === null) return false;
+        const p = paddedPoint(x, y, z);
+        if (p.nz < 0.16) return false;
+        // Lean slightly outward and softly downward like plush fur
+        dir.set(
+          p.nx + (rng() - 0.5) * 0.65 + (x * 0.22),
+          p.ny + (rng() - 0.5) * 0.45 - leanDown,
+          p.nz + (rng() - 0.5) * 0.35
+        ).normalize();
+        dummy.position.set(p.x - p.nx * 0.016, p.y - p.ny * 0.016, p.z - p.nz * 0.016);
+        dummy.quaternion.setFromUnitVectors(up, dir);
+        const s = 0.65 + rng() * 0.62;
+        dummy.scale.set(0.8 + rng() * 0.5, s, 0.8 + rng() * 0.5);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(idx++, dummy.matrix);
+        return true;
+      }
+
+      // 1) Lush crescent chest ruff (~3,700 cones) right under face/tooth
+      while (idx < 3700 && guard++ < 22000) {
+        const ang = (rng() - 0.5) * 2.1; // wide scarf
+        const u = Math.sin(ang);
+        const x = u * 0.64 + (rng() - 0.5) * 0.08;
+        const bandTop = -0.055 - (1 - Math.cos(ang)) * 0.02 + Math.abs(x) * 0.14;
+        const bandH = 0.32 * (1 - 0.55 * u * u);
+        const y = bandTop - Math.pow(rng(), 0.78) * bandH;
+        // Leave room around nose + single tooth
+        if (Math.hypot(x * 1.1, y - 0.03) < 0.15) continue;
+        place(x, y, 0.58);
+      }
+
+      // 2) Inner-ear tufts (~650 each ear, tucked smoothly inside the ear hollows)
+      const ears = [
+        { ax: -0.44, ay: 0.67, bx: -0.71, by: 0.90 },
+        { ax:  0.44, ay: 0.65, bx:  0.75, by: 0.83 }
+      ];
+      for (const e of ears) {
+        const target = idx + 650;
+        let eg = 0;
+        while (idx < target && idx < COUNT && eg++ < 6000) {
+          const t = rng();
+          const ex = e.ax + (e.bx - e.ax) * t + (rng() - 0.5) * 0.16;
+          const ey = e.ay + (e.by - e.ay) * t + (rng() - 0.5) * 0.14;
+          place(ex, ey, 0.24);
+        }
+      }
+      mesh.count = idx;
+      mesh.instanceMatrix.needsUpdate = true;
+      return mesh;
+    }
+
+    // ── Swinging Woven Cloth Tag ("PIP") ──
+    function buildWovenTag() {
+      const c = document.createElement("canvas");
+      c.width = 512; c.height = 256;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#EEE4D1";
+      ctx.fillRect(0, 0, 512, 256);
+      // Twill lines
+      ctx.fillStyle = "rgba(115, 86, 62, 0.055)";
+      for (let i = -256; i < 768; i += 8) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i + 256, 256); ctx.lineTo(i + 260, 256); ctx.lineTo(i + 4, 0); ctx.fill();
+      }
+      // Woven red border
+      ctx.strokeStyle = PAL.main; ctx.lineWidth = 10;
+      ctx.setLineDash([18, 10]); ctx.strokeRect(22, 22, 468, 212);
+      ctx.setLineDash([]);
+      // Monogram text shifted right slightly so the entire word stays clear of the arm seam
+      ctx.fillStyle = "#3D261E";
+      ctx.font = "700 128px Georgia, 'Times New Roman', serif";
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText("PIP", 304, 134);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.encoding = THREE.sRGBEncoding;
+      tex.anisotropy = 4;
+
+      const xSide = marchX(-0.68, 0.12, true);
+      const ax = xSide !== null ? xSide : 0.86;
+      const p = paddedPoint(ax, -0.68, 0.12);
+      const pivot = new THREE.Group();
+      pivot.position.set(p.x - 0.03, p.y, p.z + 0.02);
+
+      const tagMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.90, metalness: 0 });
+      const sideMat = new THREE.MeshStandardMaterial({ color: lin("#E5D8C0"), roughness: 0.92, metalness: 0 });
+      const geo = new THREE.BoxGeometry(0.42, 0.18, 0.024);
+      const tag = new THREE.Mesh(geo, [sideMat, sideMat, sideMat, sideMat, tagMat, tagMat]);
+      tag.position.set(0.20, -0.005, 0);
+      tag.castShadow = true;
+      pivot.add(tag);
+      return pivot;
+    }
+
+    // ── Studio PMREM Environment (Glowing Softbox Panels — No RoomEnvironment) ──
+    function buildStudioEnv(renderer) {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color("#2D2824").convertSRGBToLinear();
+      const panel = (w, h, color, pos, look) => {
+        const m = new THREE.Mesh(
+          new THREE.PlaneGeometry(w, h),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(color).convertSRGBToLinear(), side: THREE.DoubleSide })
+        );
+        m.position.set(pos[0], pos[1], pos[2]);
+        m.lookAt(look[0], look[1], look[2]);
+        envScene.add(m);
+      };
+      // Warm upper-left window panel (gives crisp studio catchlights on eyes & nose)
+      panel(4.8, 3.6, "#FFF4E0", [-4.5, 4.2, 4.5], [0, 0, 0]);
+      // Soft cool side fill strip
+      panel(2.4, 5.2, "#DDE6F0", [5.2, 1.5, 3.0], [0, 0, 0]);
+      // Overhead soft bounce
+      panel(5.5, 5.5, "#EFE8DC", [0, 6.2, 0.5], [0, 0, 0]);
+      // Gentle floor bounce
+      panel(7.0, 7.0, "#7C6F61", [0, -4.5, 0], [0, 0, 0]);
+      const tex = pmrem.fromScene(envScene, 0.04).texture;
+      pmrem.dispose();
+      return tex;
+    }
+
+    // ── Soft Ground Contact Shadow Texture ──
+    function buildShadowTexture() {
+      const c = document.createElement("canvas");
+      c.width = c.height = 256;
+      const ctx = c.getContext("2d");
+      const g = ctx.createRadialGradient(128, 128, 16, 128, 128, 122);
+      g.addColorStop(0.0, "rgba(44, 30, 22, 0.48)");
+      g.addColorStop(0.45, "rgba(44, 30, 22, 0.22)");
+      g.addColorStop(1.0, "rgba(44, 30, 22, 0.0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 256, 256);
+      return new THREE.CanvasTexture(c);
+    }
+
+    // ── Scene & Renderer Setup (r128 rules: sRGBEncoding, NoToneMapping, transparent, preserveDrawingBuffer) ──
+    const canvas = document.getElementById("scene");
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setClearColor(0x000000, 0);
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.toneMapping = THREE.NoToneMapping;
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const scene = new THREE.Scene();
+    scene.environment = buildStudioEnv(renderer);
+
+    const camera = new THREE.PerspectiveCamera(24, 1, 0.1, 40);
+    const camTarget = new THREE.Vector3(0, -0.02, 0);
+    function updateCamera() {
+      const w = window.innerWidth, h = window.innerHeight;
+      renderer.setSize(w, h, false);
+      const aspect = Math.max(0.35, w / Math.max(1, h));
+      camera.aspect = aspect;
+      const vHalf = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+      const hHalf = vHalf * aspect;
+      // Fit full silhouette + jump headroom on both portrait phones and ultrawides
+      const dH = 1.66 / vHalf;
+      const dW = 1.56 / hHalf;
+      const dist = Math.max(dH, dW) + 0.55;
+      camera.position.set(0, dist * 0.135 + 0.04, dist);
+      camera.lookAt(camTarget);
+      camera.updateProjectionMatrix();
+    }
+    updateCamera();
+    window.addEventListener("resize", updateCamera);
+
+    // Lighting: one warm softbox key light with very soft shadows + gentle bounce hemi
+    const keyLight = new THREE.DirectionalLight(lin("#FFF2DC"), 1.02);
+    keyLight.position.set(-2.6, 6.8, 3.8);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.radius = 10;
+    keyLight.shadow.camera.near = 2; keyLight.shadow.camera.far = 16;
+    const sc = 2.0;
+    keyLight.shadow.camera.left = -sc; keyLight.shadow.camera.right = sc;
+    keyLight.shadow.camera.top = sc; keyLight.shadow.camera.bottom = -sc;
+    keyLight.shadow.bias = -0.0005;
+    scene.add(keyLight);
+
+    const hemi = new THREE.HemisphereLight(lin("#FBF5EA"), lin("#B6A695"), 0.44);
+    scene.add(hemi);
+
+    // ── Assemble Mascot ──
+    const rootGroup = new THREE.Group(); // jump + squash/stretch
+    const bodyGroup = new THREE.Group(); // yaw/pitch/roll + breath
+    rootGroup.add(bodyGroup);
+    scene.add(rootGroup);
+
+    const bodyGeo = buildBodyGeometry();
+    const minY = bodyGeo.boundingBox.min.y;
+    const { colorTex, bumpTex } = buildClothTextures();
+
+    const clothMat = new THREE.MeshPhysicalMaterial({
+      map: colorTex, bumpMap: bumpTex, bumpScale: 0.02,
+      roughness: 0.90, metalness: 0.0,
+      sheen: new THREE.Color("#EADCCB").convertSRGBToLinear(),
+      vertexColors: true
+    });
+    const bodyMesh = new THREE.Mesh(bodyGeo, clothMat);
+    bodyMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    bodyGroup.add(bodyMesh);
+
+    // Soft dark shadow directly under the character
+    const shadowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.65, 1.85),
+      new THREE.MeshBasicMaterial({ map: buildShadowTexture(), transparent: true, depthWrite: false })
+    );
+    shadowPlane.rotation.x = -Math.PI / 2;
+    shadowPlane.position.set(0, minY - 0.004, 0.02);
+    scene.add(shadowPlane);
+
+    const dirShadowCatch = new THREE.Mesh(
+      new THREE.PlaneGeometry(6, 6),
+      new THREE.ShadowMaterial({ opacity: 0.08 })
+    );
+    dirShadowCatch.rotation.x = -Math.PI / 2;
+    dirShadowCatch.position.set(0, minY - 0.006, 0);
+    dirShadowCatch.receiveShadow = true;
+    scene.add(dirShadowCatch);
+
+    // Eyes: glossy white ball sunk halfway + rolling spherical-cap pupil + fixed upper-left highlight + cloth eyelids
+    const eyeRadius = 0.175;
+    const eyeCenters = [];
+    const eyes = [];
+    const eyeballMat = new THREE.MeshStandardMaterial({
+      color: lin("#F4EFE5"), roughness: 0.06, metalness: 0, envMapIntensity: 1.35
+    });
+    const pupilMat = new THREE.MeshStandardMaterial({
+      color: lin("#141110"), roughness: 0.08, metalness: 0, envMapIntensity: 1.25
+    });
+    const hiMat = new THREE.MeshBasicMaterial({ color: lin("#FFFFFF") });
+    const lidMat = new THREE.MeshPhysicalMaterial({
+      color: lin("#A24534"), bumpMap: bumpTex, bumpScale: 0.012,
+      roughness: 0.92, metalness: 0, envMapIntensity: 0.55,
+      sheen: new THREE.Color("#CBB59F").convertSRGBToLinear()
+    });
+    const eyeGeo = new THREE.SphereGeometry(eyeRadius, 24, 18);
+    // Pupil is a spherical cap rolled on the ball, never a flat disc
+    const pupilGeo = new THREE.SphereGeometry(eyeRadius + 0.0025, 22, 14, 0, Math.PI * 2, 0, 0.56);
+    pupilGeo.rotateX(Math.PI / 2);
+    const upperLidGeo = new THREE.SphereGeometry(eyeRadius + 0.022, 24, 12, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    const lowerLidGeo = new THREE.SphereGeometry(eyeRadius + 0.020, 24, 12, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5);
+    // Thin flat catchlight tucked strictly inside eyelid radius (0.181 < 0.197) so closed lids cover it cleanly
+    const hiGeo = new THREE.SphereGeometry(0.025, 10, 8);
+    hiGeo.scale(1, 1, 0.25);
+
+    [-0.225, 0.225].forEach((ex, i) => {
+      const ey = 0.27;
+      const zS = marchZ(ex, ey, true);
+      const p = paddedPoint(ex, ey, zS !== null ? zS : 0.48);
+      eyeCenters.push({ x: ex, y: ey, z: p.z });
+
+      const socket = new THREE.Group();
+      socket.position.set(p.x, p.y, p.z - 0.018); // sunk halfway into cloth
+      socket.rotation.y = ex < 0 ? -0.10 : 0.10;
+
+      const ball = new THREE.Mesh(eyeGeo, eyeballMat);
+      socket.add(ball);
+
+      const pupilRig = new THREE.Group();
+      pupilRig.add(new THREE.Mesh(pupilGeo, pupilMat));
+      socket.add(pupilRig);
+
+      // Small white highlight stays fixed at upper left of the pupil and tucks cleanly beneath closed eyelids
+      const hi = new THREE.Mesh(hiGeo, hiMat);
+      const hiDir = new THREE.Vector3(-0.19, 0.21, 0.96).normalize();
+      hi.position.copy(hiDir).multiplyScalar(eyeRadius + 0.006);
+      hi.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), hiDir);
+      socket.add(hi);
+
+      const upperLidWrap = new THREE.Group();
+      const upperLid = new THREE.Mesh(upperLidGeo, lidMat);
+      upperLid.rotation.x = mood.upper;
+      upperLidWrap.add(upperLid);
+      upperLidWrap.rotation.z = ex < 0 ? mood.tilt : -mood.tilt;
+      socket.add(upperLidWrap);
+
+      const lowerLid = new THREE.Mesh(lowerLidGeo, lidMat);
+      lowerLid.rotation.x = mood.lower;
+      socket.add(lowerLid);
+
+      bodyGroup.add(socket);
+      eyes.push({ pupilRig, upperLid, upperLidWrap, lowerLid, side: i === 0 ? -1 : 1 });
+    });
+
+    // Small glossy soft espresso button nose
+    const nZ = marchZ(0, 0.08, true);
+    const nP = paddedPoint(0, 0.08, nZ !== null ? nZ : 0.56);
+    const nose = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 20, 14),
+      new THREE.MeshStandardMaterial({ color: lin(PAL.nose), roughness: 0.09, metalness: 0, envMapIntensity: 1.45 })
+    );
+    nose.scale.set(0.105, 0.070, 0.076);
+    nose.position.set(nP.x, nP.y, nP.z - 0.012);
+    bodyGroup.add(nose);
+
+    // Tiny stitched mouth crease + one goofy crooked cream felt tooth
+    const mouthPts = [];
+    for (let i = 0; i <= 10; i++) {
+      const t = i / 10;
+      const mx = -0.115 + t * 0.23;
+      const my = -0.002 - Math.sin(t * Math.PI) * 0.028;
+      const mz = marchZ(mx, my, true);
+      const mp = paddedPoint(mx, my, mz !== null ? mz : 0.55);
+      mouthPts.push(new THREE.Vector3(mp.x + mp.nx * 0.006, mp.y + mp.ny * 0.006, mp.z + mp.nz * 0.006));
+    }
+    const mouthCurve = new THREE.CatmullRomCurve3(mouthPts);
+    const mouthMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(mouthCurve, 16, 0.010, 6, false),
+      new THREE.MeshStandardMaterial({ color: lin("#2F1D17"), roughness: 0.90, metalness: 0 })
+    );
+    bodyGroup.add(mouthMesh);
+
+    const tZ = marchZ(0.062, -0.045, true);
+    const tP = paddedPoint(0.062, -0.045, tZ !== null ? tZ : 0.55);
+    const tooth = new THREE.Mesh(
+      new THREE.SphereGeometry(1, 14, 10),
+      new THREE.MeshStandardMaterial({ color: lin(PAL.tooth), roughness: 0.85, metalness: 0 })
+    );
+    tooth.scale.set(0.040, 0.052, 0.026);
+    tooth.position.set(tP.x + tP.nx * 0.010, tP.y + tP.ny * 0.010, tP.z + tP.nz * 0.010);
+    tooth.rotation.z = -0.20;
+    bodyGroup.add(tooth);
+
+    // Add real stitches, 5,000 fluff cones & swinging woven tag
+    bodyGroup.add(buildStitches(eyeCenters));
+    bodyGroup.add(buildFluff());
+    const tagPivot = buildWovenTag();
+    bodyGroup.add(tagPivot);
+
+    // ── Spring Physics & Living Interaction State ──
+    function spring(val, vel, target, k, c, dt) {
+      vel += (k * (target - val) - c * vel) * dt;
+      val += vel * dt;
+      return [val, vel];
+    }
+
+    const st = {
+      px: 0, py: 0, lastMove: performance.now(), idleActive: false, sleeping: false,
+      idleX: 0, idleY: 0, nextIdle: 2.0,
+      eyeX: 0, eyeY: 0, eyeVX: 0, eyeVY: 0,
+      yaw: 0, yawV: 0, pitch: 0, pitchV: 0, roll: 0, rollV: 0,
+      lidU: mood.upper, lidUV: 0, lidL: mood.lower, lidLV: 0, lidT: mood.tilt, lidTV: 0,
+      jumpY: 0, jumpV: 0, duckT: 0, sq: 1, sqV: 0,
+      tagA: 0, tagAV: 0,
+      blinkT: 0, blinkNext: 2.6, dblPending: false,
+      breathPh: 0, wakeTimer: 0
+    };
+
+    function wakeUp() {
+      st.lastMove = performance.now();
+      st.idleActive = false;
+      if (st.sleeping) {
+        st.sleeping = false;
+        st.wakeTimer = 0.25;
+        st.jumpV = Math.max(st.jumpV, 1.55); // cute small startle hop
+        st.sqV += 2.2;
+      }
+    }
+
+    function updatePointer(clientX, clientY) {
+      st.px = Math.max(-1, Math.min(1, (clientX / window.innerWidth) * 2 - 1));
+      st.py = Math.max(-1, Math.min(1, -(clientY / window.innerHeight) * 2 + 1));
+      wakeUp();
+    }
+
+    window.addEventListener("pointermove", (e) => updatePointer(e.clientX, e.clientY), { passive: true });
+    window.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("#moodBar")) return;
+      updatePointer(e.clientX, e.clientY);
+      if (!REDUCED) {
+        st.duckT = 0.12;
+        st.sqV -= 3.2;
+      }
+    }, { passive: true });
+
+    // Mood switcher buttons + keyboard 1-5
+    const moodButtons = Array.from(document.querySelectorAll("#moodBar button"));
+    function setMood(name) {
+      if (!MOODS[name]) return;
+      moodName = name;
+      mood = MOODS[name];
+      moodButtons.forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mood === name)));
+      wakeUp();
+      if (!REDUCED) { st.duckT = 0.08; st.jumpV = Math.max(st.jumpV, mood.jumpV * 0.45); }
+    }
+    moodButtons.forEach((b) => b.addEventListener("click", () => setMood(b.dataset.mood)));
+    window.addEventListener("keydown", (e) => {
+      const list = ["sleepy", "cheeky", "grumpy", "shy", "hyper"];
+      const i = parseInt(e.key, 10) - 1;
+      if (i >= 0 && i < list.length) setMood(list[i]);
+    });
+
+    // ── Animation Loop ──
+    let lastT = performance.now();
+    function tick(now) {
+      requestAnimationFrame(tick);
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
+      lastT = now;
+
+      const idleSec = (now - st.lastMove) / 1000;
+      if (!REDUCED && idleSec > 10.0 && !st.sleeping) {
+        st.sleeping = true;
+      }
+
+      // Idle wandering when pointer rests (>2.2s)
+      let lookX = st.px, lookY = st.py;
+      if (st.sleeping) {
+        lookX = 0; lookY = -0.22;
+      } else if (idleSec > 2.2) {
+        st.nextIdle -= dt;
+        if (st.nextIdle <= 0) {
+          if (Math.random() < 0.34) { st.idleX = 0; st.idleY = 0; }
+          else { st.idleX = (Math.random() - 0.5) * 1.4; st.idleY = (Math.random() - 0.45) * 0.9; }
+          st.nextIdle = 1.6 + Math.random() * 2.4;
+        }
+        lookX = st.idleX; lookY = st.idleY;
+      }
+
+      // Eyes find target first (fast stiff spring)
+      [st.eyeX, st.eyeVX] = spring(st.eyeX, st.eyeVX, lookX, mood.eyeK, mood.eyeC, dt);
+      [st.eyeY, st.eyeVY] = spring(st.eyeY, st.eyeVY, lookY, mood.eyeK, mood.eyeC, dt);
+
+      // Blink timer (2–5s, occasional double blink)
+      st.blinkNext -= dt;
+      if (st.blinkNext <= 0 && !st.sleeping) {
+        st.blinkT = 0.16;
+        if (st.dblPending) {
+          st.dblPending = false;
+          st.blinkNext = mood.blinkMin + Math.random() * (mood.blinkMax - mood.blinkMin);
+        } else if (Math.random() < mood.dbl) {
+          st.dblPending = true;
+          st.blinkNext = 0.28;
+        } else {
+          st.blinkNext = mood.blinkMin + Math.random() * (mood.blinkMax - mood.blinkMin);
+        }
+      }
+      let blinkClosed = 0;
+      if (st.blinkT > 0) {
+        st.blinkT = Math.max(0, st.blinkT - dt);
+        blinkClosed = Math.sin((1 - st.blinkT / 0.16) * Math.PI);
+      }
+
+      // Eyelid springs
+      const wakePop = st.wakeTimer > 0 ? (st.wakeTimer = Math.max(0, st.wakeTimer - dt), -0.35) : 0;
+      const uTarget = st.sleeping ? 0.14 : (mood.upper + wakePop + blinkClosed * (0.18 - mood.upper));
+      const lTarget = st.sleeping ? 0.26 : mood.lower;
+      const tTarget = st.sleeping ? 0.0 : mood.tilt;
+      [st.lidU, st.lidUV] = spring(st.lidU, st.lidUV, uTarget, 90, 14, dt);
+      [st.lidL, st.lidLV] = spring(st.lidL, st.lidLV, lTarget, 45, 11, dt);
+      [st.lidT, st.lidTV] = spring(st.lidT, st.lidTV, tTarget, 55, 12, dt);
+
+      // Update rolling pupil caps & cloth lids
+      for (const e of eyes) {
+        e.pupilRig.rotation.y = Math.max(-0.46, Math.min(0.46, st.eyeX * 0.42 - e.side * 0.03));
+        e.pupilRig.rotation.x = Math.max(-0.34, Math.min(0.34, -st.eyeY * 0.34));
+        e.upperLid.rotation.x = st.lidU;
+        e.upperLidWrap.rotation.z = e.side * st.lidT;
+        e.lowerLid.rotation.x = st.lidL;
+      }
+
+      // Reduced motion: keep only eyes and blinking
+      if (!REDUCED) {
+        const yawTarget = Math.max(-MAX_YAW, Math.min(MAX_YAW, lookX * MAX_YAW));
+        const pitchTarget = (st.sleeping ? -0.14 : mood.headPitch) + (-lookY * 0.11);
+        const rollTarget = -lookX * 0.095 * mood.sway;
+        [st.yaw, st.yawV] = spring(st.yaw, st.yawV, yawTarget, mood.bodyK, mood.bodyC, dt);
+        [st.pitch, st.pitchV] = spring(st.pitch, st.pitchV, pitchTarget, mood.bodyK * 0.9, mood.bodyC, dt);
+        [st.roll, st.rollV] = spring(st.roll, st.rollV, rollTarget, mood.bodyK * 0.85, mood.bodyC, dt);
+
+        // Breathing (slows deeply when asleep)
+        const bRate = st.sleeping ? 0.65 : mood.breathSpd;
+        st.breathPh += dt * bRate;
+        const breath = Math.sin(st.breathPh * 2.0) * (st.sleeping ? 0.042 : mood.breathAmp);
+
+        // Jump with anticipation duck & soft landing squash/stretch
+        if (st.duckT > 0) {
+          st.duckT -= dt;
+          if (st.duckT <= 0) {
+            st.jumpV = mood.jumpV;
+            st.sqV += 4.2;
+          }
+        }
+        if (st.jumpY > 0 || st.jumpV > 0) {
+          st.jumpV -= 11.5 * dt;
+          st.jumpY += st.jumpV * dt;
+          if (st.jumpY <= 0) {
+            st.jumpY = 0;
+            st.sqV -= Math.min(5.2, Math.abs(st.jumpV) * 1.15);
+            st.jumpV = 0;
+          }
+        }
+        const sqTarget = st.duckT > 0 ? 0.83 : (1 + Math.min(0.14, Math.max(-0.08, st.jumpV * 0.03)));
+        [st.sq, st.sqV] = spring(st.sq, st.sqV, sqTarget, 120, 12, dt);
+
+        const sY = st.sq * (1 + breath);
+        const sXZ = (1 / Math.sqrt(Math.max(0.65, st.sq))) * (1 - breath * 0.45);
+        rootGroup.position.y = st.jumpY + (sY - 1) * (0 - minY) * 0.95;
+        rootGroup.scale.set(sXZ, sY, sXZ);
+
+        bodyGroup.rotation.set(st.pitch, st.yaw, st.roll);
+
+        // Soft ground shadow shrinks & fades slightly as mascot jumps
+        const hF = 1 / (1 + st.jumpY * 0.95);
+        shadowPlane.scale.set(hF * (1 + (sXZ - 1) * 0.4), hF, 1);
+        shadowPlane.material.opacity = 0.92 * hF;
+
+        // Swinging woven tag spring driven by body yaw/jump velocity
+        const tagTarget = Math.max(-0.55, Math.min(0.55, -st.yawV * 0.45 - st.roll * 1.6 + st.jumpV * 0.09));
+        [st.tagA, st.tagAV] = spring(st.tagA, st.tagAV, tagTarget, 48, 5.2, dt);
+        tagPivot.rotation.z = st.tagA;
+        tagPivot.rotation.y = Math.max(-0.4, Math.min(0.4, -st.yawV * 0.25));
+      }
+
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(tick);
+  })();
+  </script>
+</body>
+</html>
